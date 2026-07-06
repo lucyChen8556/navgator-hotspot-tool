@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Navgator Hotspot Tool</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23116a63'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='Arial,sans-serif' font-size='34' font-weight='700' fill='white'%3EN%3C/text%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">N</div>
+          <div>
+            <h1>Navgator Hotspot Tool</h1>
+            <p>Build interactive image guides that work offline.</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions" aria-label="Project actions">
+          <label class="guide-title-field">
+            Guide title
+            <input id="guideTitleInput" type="text" maxlength="90" placeholder="Interactive product tour" />
+          </label>
+          <div class="project-actions">
+            <label class="button button-secondary">
+              <span aria-hidden="true">+</span>
+              Upload image
+              <input id="imageInput" type="file" accept="image/*" hidden />
+            </label>
+            <button id="importJsonButton" class="button button-secondary" type="button">
+              Import JSON
+            </button>
+            <input id="jsonInput" type="file" accept="application/json,.json" hidden />
+            <button id="exportJsonButton" class="button button-secondary" type="button">
+              Export JSON
+            </button>
+            <button id="clearButton" class="button button-danger-subtle" type="button">
+              Clear
+            </button>
+            <button id="exportHtmlButton" class="button button-primary" type="button">
+              Export HTML
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="stage-panel" aria-label="Image hotspot canvas">
+          <div class="mode-row">
+            <div class="segmented-control" role="tablist" aria-label="Mode">
+              <button id="editModeButton" class="segment is-active" type="button" role="tab" aria-selected="true">
+                Edit
+              </button>
+              <button id="previewModeButton" class="segment" type="button" role="tab" aria-selected="false">
+                Preview
+              </button>
+            </div>
+            <div class="step-controls" aria-label="Preview navigation">
+              <button id="prevButton" class="icon-button" type="button" title="Previous hotspot" aria-label="Previous hotspot">
+                <span aria-hidden="true">&lt;</span>
+              </button>
+              <span id="stepCounter" class="step-counter">0 / 0</span>
+              <button id="nextButton" class="icon-button" type="button" title="Next hotspot" aria-label="Next hotspot">
+                <span aria-hidden="true">&gt;</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="stage" class="stage is-empty">
+            <div id="emptyState" class="empty-state">
+              <div class="empty-icon">+</div>
+              <h2>Upload an image to begin</h2>
+              <p>Click anywhere on the image to place a hotspot. Drag markers to refine their position.</p>
+              <div class="empty-actions">
+                <label class="button button-primary">
+                  Choose image
+                  <input id="emptyImageInput" type="file" accept="image/*" hidden />
+                </label>
+                <button id="sampleButton" class="button button-secondary" type="button">
+                  Load sample
+                </button>
+              </div>
+            </div>
+            <div id="imageWrap" class="image-wrap" hidden>
+              <img id="guideImage" alt="Uploaded guide" draggable="false" />
+              <div id="hotspotLayer" class="hotspot-layer" aria-label="Hotspots"></div>
+            </div>
+          </div>
+        </section>
+
+        <aside class="side-panel" aria-label="Hotspot details">
+          <section class="inspector">
+            <div class="panel-heading">
+              <div>
+                <h2>Hotspot</h2>
+                <p id="selectionHint">Select a marker or click the image to add one.</p>
+              </div>
+              <button id="deleteButton" class="icon-button danger" type="button" title="Delete hotspot" aria-label="Delete hotspot">
+                <span aria-hidden="true">x</span>
+              </button>
+            </div>
+
+            <form id="hotspotForm" class="hotspot-form">
+              <label>
+                Title
+                <input id="titleInput" type="text" maxlength="80" placeholder="Settings button" />
+              </label>
+
+              <label>
+                Description
+                <textarea id="descriptionInput" rows="5" maxlength="600" placeholder="Explain what viewers should know or do here."></textarea>
+              </label>
+
+              <div class="form-grid">
+                <label>
+                  Type
+                  <select id="typeInput">
+                    <option value="info">Info</option>
+                    <option value="warning">Warning</option>
+                    <option value="link">Link</option>
+                    <option value="step">Step</option>
+                  </select>
+                </label>
+
+                <label>
+                  Step
+                  <input id="stepInput" type="number" min="1" step="1" />
+                </label>
+              </div>
+
+              <label>
+                Link URL
+                <input id="urlInput" type="url" placeholder="https://example.com/help" />
+              </label>
+
+              <div class="marker-customizer">
+                <div class="form-grid">
+                  <label>
+                    Marker label
+                    <input id="markerLabelInput" type="text" maxlength="4" placeholder="1" />
+                  </label>
+
+                  <label>
+                    Marker size
+                    <input id="markerSizeInput" type="range" min="24" max="56" step="2" />
+                  </label>
+                </div>
+
+                <div class="color-field">
+                  <label>
+                    Marker color
+                    <input id="markerColorInput" type="color" />
+                  </label>
+                  <div class="color-presets" aria-label="Marker color presets">
+                    <button class="color-swatch" type="button" data-color="#2563eb" style="--swatch: #2563eb" title="Blue"></button>
+                    <button class="color-swatch" type="button" data-color="#116a63" style="--swatch: #116a63" title="Green"></button>
+                    <button class="color-swatch" type="button" data-color="#b45309" style="--swatch: #b45309" title="Amber"></button>
+                    <button class="color-swatch" type="button" data-color="#be123c" style="--swatch: #be123c" title="Red"></button>
+                    <button class="color-swatch" type="button" data-color="#6d28d9" style="--swatch: #6d28d9" title="Purple"></button>
+                    <button class="color-swatch" type="button" data-color="#17211e" style="--swatch: #17211e" title="Black"></button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="coordinate-grid">
+                <label>
+                  X %
+                  <input id="xInput" type="number" min="0" max="100" step="0.1" />
+                </label>
+                <label>
+                  Y %
+                  <input id="yInput" type="number" min="0" max="100" step="0.1" />
+                </label>
+              </div>
+            </form>
+          </section>
+
+          <section class="hotspot-list-panel">
+            <div class="panel-heading compact">
+              <h2>Guide flow</h2>
+            </div>
+            <div id="hotspotList" class="hotspot-list" aria-label="Hotspot list"></div>
+          </section>
+        </aside>
+      </main>
+
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
