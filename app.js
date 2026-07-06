@@ -20,6 +20,9 @@ const els = {
   exportHtmlButton: document.querySelector("#exportHtmlButton"),
   editModeButton: document.querySelector("#editModeButton"),
   previewModeButton: document.querySelector("#previewModeButton"),
+  zoomOutButton: document.querySelector("#zoomOutButton"),
+  zoomInButton: document.querySelector("#zoomInButton"),
+  resetViewButton: document.querySelector("#resetViewButton"),
   prevButton: document.querySelector("#prevButton"),
   nextButton: document.querySelector("#nextButton"),
   stepCounter: document.querySelector("#stepCounter"),
@@ -48,6 +51,22 @@ const els = {
 
 let toastTimer = 0;
 let dragging = null;
+let isSpacePressed = false;
+let suppressNextImageClick = false;
+const viewport = {
+  scale: 1,
+  x: 0,
+  y: 0,
+};
+const pan = {
+  active: false,
+  pointerId: null,
+  startX: 0,
+  startY: 0,
+  originX: 0,
+  originY: 0,
+  moved: false,
+};
 
 function uid() {
   return `hotspot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -55,6 +74,10 @@ function uid() {
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function roundZoom(value) {
+  return Math.round(value * 100);
 }
 
 function getDefaultMarkerColor(type) {
@@ -78,6 +101,45 @@ function updateColorSwatches(color) {
   document.querySelectorAll(".color-swatch").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.color === color);
   });
+}
+
+function applyViewportTransform() {
+  els.imageWrap.style.transform = `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`;
+  els.resetViewButton.textContent = `${roundZoom(viewport.scale)}%`;
+  els.stage.classList.toggle("is-pannable", canPanCanvas());
+}
+
+function resetView() {
+  viewport.scale = 1;
+  viewport.x = 0;
+  viewport.y = 0;
+  applyViewportTransform();
+  renderHotspots();
+}
+
+function zoomAtPoint(clientX, clientY, nextScale) {
+  if (!state.imageDataUrl) return;
+  const oldScale = viewport.scale;
+  const scale = clamp(nextScale, 0.35, 5);
+  if (scale === oldScale) return;
+
+  const stageRect = els.stage.getBoundingClientRect();
+  const pointX = clientX - stageRect.left;
+  const pointY = clientY - stageRect.top;
+  viewport.x = pointX - ((pointX - viewport.x) / oldScale) * scale;
+  viewport.y = pointY - ((pointY - viewport.y) / oldScale) * scale;
+  viewport.scale = scale;
+  applyViewportTransform();
+  renderHotspots();
+}
+
+function zoomFromCenter(multiplier) {
+  const rect = els.stage.getBoundingClientRect();
+  zoomAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, viewport.scale * multiplier);
+}
+
+function canPanCanvas() {
+  return Boolean(state.imageDataUrl) && (state.mode === "preview" || isSpacePressed);
 }
 
 function getSortedHotspots() {
@@ -149,9 +211,11 @@ function showToast(message) {
 
 function setMode(mode) {
   state.mode = mode;
+  suppressNextImageClick = false;
   if (mode === "preview") {
     state.selectedId = null;
   }
+  applyViewportTransform();
   els.editModeButton.classList.toggle("is-active", mode === "edit");
   els.previewModeButton.classList.toggle("is-active", mode === "preview");
   els.editModeButton.setAttribute("aria-selected", String(mode === "edit"));
@@ -165,7 +229,17 @@ function selectHotspot(id) {
   render();
 }
 
+function closePreviewPopover() {
+  if (state.mode !== "preview" || !state.selectedId) return;
+  state.selectedId = null;
+  render();
+}
+
 function addHotspotFromEvent(event) {
+  if (suppressNextImageClick) {
+    suppressNextImageClick = false;
+    return;
+  }
   if (!state.imageDataUrl || state.mode !== "edit" || event.target.closest(".hotspot-marker")) return;
 
   const rect = els.imageWrap.getBoundingClientRect();
@@ -219,6 +293,7 @@ function clearGuide() {
   state.imageName = "";
   state.hotspots = [];
   state.selectedId = null;
+  resetView();
   save();
   render();
   showToast("Guide cleared.");
@@ -235,6 +310,7 @@ function readImage(file) {
     }
     state.hotspots = [];
     state.selectedId = null;
+    resetView();
     save();
     render();
     showToast("Image uploaded. Click the image to add hotspots.");
@@ -305,6 +381,7 @@ function loadSampleGuide() {
   ];
   state.selectedId = state.hotspots[0].id;
   state.mode = "edit";
+  resetView();
   save();
   render();
   showToast("Sample guide loaded.");
@@ -326,6 +403,7 @@ function importJson(file) {
       state.hotspots = data.hotspots.map(normalizeHotspot);
       state.selectedId = state.hotspots[0]?.id || null;
       state.mode = "edit";
+      resetView();
       save();
       render();
       showToast("Guide imported.");
@@ -441,6 +519,51 @@ function endDrag() {
   save();
 }
 
+function startCanvasPan(event) {
+  if (!state.imageDataUrl || event.target.closest(".hotspot-marker")) return;
+  const shouldPan = state.mode === "preview" || isSpacePressed || event.button === 1;
+  if (!shouldPan) return;
+
+  event.preventDefault();
+  pan.active = true;
+  pan.pointerId = event.pointerId;
+  pan.startX = event.clientX;
+  pan.startY = event.clientY;
+  pan.originX = viewport.x;
+  pan.originY = viewport.y;
+  pan.moved = false;
+  els.stage.classList.add("is-panning");
+  els.stage.setPointerCapture(event.pointerId);
+}
+
+function moveCanvasPan(event) {
+  if (!pan.active || event.pointerId !== pan.pointerId) return;
+  const dx = event.clientX - pan.startX;
+  const dy = event.clientY - pan.startY;
+  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+    pan.moved = true;
+  }
+  viewport.x = pan.originX + dx;
+  viewport.y = pan.originY + dy;
+  applyViewportTransform();
+}
+
+function endCanvasPan(event) {
+  if (!pan.active || event.pointerId !== pan.pointerId) return;
+  if (pan.moved) {
+    suppressNextImageClick = true;
+    window.setTimeout(() => {
+      suppressNextImageClick = false;
+    }, 0);
+  }
+  pan.active = false;
+  pan.pointerId = null;
+  els.stage.classList.remove("is-panning");
+  if (els.stage.hasPointerCapture(event.pointerId)) {
+    els.stage.releasePointerCapture(event.pointerId);
+  }
+}
+
 function resizeImageToStage() {
   if (!state.imageDataUrl || !els.guideImage.naturalWidth || !els.guideImage.naturalHeight) {
     els.imageWrap.style.width = "";
@@ -458,6 +581,7 @@ function resizeImageToStage() {
 
   els.imageWrap.style.width = `${Math.round(els.guideImage.naturalWidth * scale)}px`;
   els.imageWrap.style.height = `${Math.round(els.guideImage.naturalHeight * scale)}px`;
+  applyViewportTransform();
 }
 
 function render() {
@@ -472,6 +596,7 @@ function render() {
   } else {
     resizeImageToStage();
   }
+  applyViewportTransform();
 
   els.editModeButton.classList.toggle("is-active", state.mode === "edit");
   els.previewModeButton.classList.toggle("is-active", state.mode === "preview");
@@ -513,15 +638,28 @@ function renderHotspots() {
   });
 
   if (state.mode === "preview" && selected) {
-    els.hotspotLayer.append(createPreviewPopover(selected));
+    const popover = createPreviewPopover(selected);
+    els.hotspotLayer.append(popover);
+    positionPreviewPopover(popover, selected);
+    requestAnimationFrame(() => positionPreviewPopover(popover, selected));
   }
 }
 
 function createPreviewPopover(hotspot) {
   const popover = document.createElement("div");
-  popover.className = "preview-popover";
-  popover.style.left = `${clamp(hotspot.x, 18, 82)}%`;
-  popover.style.top = `${clamp(hotspot.y, 18, 94)}%`;
+  popover.className = "preview-popover is-above";
+
+  const closeButton = document.createElement("button");
+  closeButton.type = "button";
+  closeButton.className = "popover-close";
+  closeButton.setAttribute("aria-label", "Close hotspot info");
+  closeButton.title = "Close";
+  closeButton.textContent = "x";
+  closeButton.addEventListener("pointerdown", (event) => event.stopPropagation());
+  closeButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    closePreviewPopover();
+  });
 
   const kicker = document.createElement("div");
   kicker.className = "preview-kicker";
@@ -533,7 +671,7 @@ function createPreviewPopover(hotspot) {
   const description = document.createElement("p");
   description.textContent = hotspot.description || "No description yet.";
 
-  popover.append(kicker, title, description);
+  popover.append(closeButton, kicker, title, description);
 
   if (hotspot.type === "link" && hotspot.url) {
     const link = document.createElement("a");
@@ -545,6 +683,37 @@ function createPreviewPopover(hotspot) {
   }
 
   return popover;
+}
+
+function positionPreviewPopover(popover, hotspot) {
+  const layerWidth = els.hotspotLayer.offsetWidth;
+  const layerHeight = els.hotspotLayer.offsetHeight;
+  const popoverWidth = popover.offsetWidth;
+  const popoverHeight = popover.offsetHeight;
+  if (!layerWidth || !layerHeight || !popoverWidth || !popoverHeight) return;
+
+  const margin = 12;
+  const gap = 16;
+  const markerRadius = (Number(hotspot.markerSize) || 34) / 2;
+  const targetX = (hotspot.x / 100) * layerWidth;
+  const targetY = (hotspot.y / 100) * layerHeight;
+  const canFitAbove = targetY - markerRadius - gap - popoverHeight >= margin;
+  const placeBelow = !canFitAbove;
+
+  const maxLeft = Math.max(margin, layerWidth - popoverWidth - margin);
+  const maxTop = Math.max(margin, layerHeight - popoverHeight - margin);
+  const left = clamp(targetX - popoverWidth / 2, margin, maxLeft);
+  const preferredTop = placeBelow
+    ? targetY + markerRadius + gap
+    : targetY - markerRadius - gap - popoverHeight;
+  const top = clamp(preferredTop, margin, maxTop);
+  const arrowLeft = clamp(targetX - left, 18, popoverWidth - 18);
+
+  popover.classList.toggle("is-below", placeBelow);
+  popover.classList.toggle("is-above", !placeBelow);
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+  popover.style.setProperty("--arrow-left", `${Math.round(arrowLeft)}px`);
 }
 
 function renderList() {
@@ -573,6 +742,7 @@ function renderList() {
     number.textContent = getMarkerLabel(hotspot);
 
     const content = document.createElement("span");
+    content.className = "list-content";
     const title = document.createElement("span");
     title.className = "list-title";
     title.textContent = hotspot.title || "Untitled hotspot";
@@ -655,7 +825,7 @@ function buildStandaloneHtml(guide) {
 <title>${escapeHtml(guide.title)}</title>
 <style>
 :root{--bg:#f5f3ee;--surface:#fff;--ink:#17211e;--muted:#66736f;--line:#d8dedb;--primary:#116a63;--blue:#2563eb;--shadow:0 20px 60px rgba(23,33,30,.16)}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.viewer{display:grid;grid-template-rows:auto 1fr;min-height:100vh}.bar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 20px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.9);backdrop-filter:blur(18px)}h1{margin:0;font-size:18px}.bar p{margin:4px 0 0;color:var(--muted);font-size:13px}.nav{display:flex;align-items:center;gap:8px}.nav button{display:grid;width:38px;height:38px;place-items:center;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);cursor:pointer;font:inherit;font-weight:900}.counter{min-width:62px;color:var(--muted);font-size:13px;font-weight:800;text-align:center}.stage{display:grid;place-items:center;min-height:calc(100vh - 71px);padding:20px}.image-wrap{position:relative;max-width:100%;max-height:100%}.image-wrap img{display:block;width:100%;height:100%;object-fit:contain;user-select:none}.layer{position:absolute;inset:0}.marker{position:absolute;display:grid;width:var(--marker-size,34px);height:var(--marker-size,34px);place-items:center;border:2px solid #fff;border-radius:999px;background:var(--marker-color,var(--blue));color:#fff;cursor:pointer;font-size:max(10px,calc(var(--marker-size,34px) * .34));font-weight:900;box-shadow:0 8px 22px rgba(0,0,0,.24);transform:translate(-50%,-50%)}.marker.active{outline:3px solid rgba(17,106,99,.32);scale:1.1}.popover{position:absolute;z-index:5;width:min(320px,calc(100% - 24px));padding:14px;border:1px solid var(--line);border-radius:8px;background:#fff;box-shadow:var(--shadow);transform:translate(-50%,calc(-100% - 24px))}.popover:after{position:absolute;bottom:-8px;left:50%;width:14px;height:14px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);background:#fff;content:"";transform:translateX(-50%) rotate(45deg)}.kicker{margin-bottom:7px;color:var(--primary);font-size:11px;font-weight:900;letter-spacing:.04em;text-transform:uppercase}.popover h2{margin:0 0 7px;font-size:16px}.popover p{margin:0;color:var(--muted);font-size:13px;line-height:1.5;white-space:pre-wrap}.popover a{display:inline-flex;margin-top:10px;color:#0d4f4a;font-weight:800}@media(max-width:640px){.bar{align-items:flex-start;flex-direction:column}.nav{width:100%;justify-content:space-between}.stage{min-height:calc(100vh - 135px);padding:12px}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.viewer{display:grid;grid-template-rows:auto 1fr;min-height:100vh}.bar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 20px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.9);backdrop-filter:blur(18px)}h1{margin:0;font-size:18px}.bar p{margin:4px 0 0;color:var(--muted);font-size:13px}.nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}.nav-group{display:flex;align-items:center;gap:8px}.nav button{display:grid;min-width:38px;height:38px;place-items:center;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);cursor:pointer;font:inherit;font-weight:900}.nav button:hover{background:#f8faf9}.zoom-value{min-width:58px;padding:0 10px;color:var(--muted);font-size:12px}.counter{min-width:62px;color:var(--muted);font-size:13px;font-weight:800;text-align:center}.stage{display:grid;place-items:center;overflow:hidden;min-height:calc(100vh - 71px);padding:20px;touch-action:none;cursor:grab}.stage.is-panning{cursor:grabbing}.image-wrap{position:relative;max-width:100%;max-height:100%;transform-origin:0 0;will-change:transform}.image-wrap img{display:block;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}.layer{position:absolute;inset:0}.marker{position:absolute;display:grid;width:var(--marker-size,34px);height:var(--marker-size,34px);place-items:center;border:2px solid #fff;border-radius:999px;background:var(--marker-color,var(--blue));color:#fff;cursor:pointer;font-size:max(10px,calc(var(--marker-size,34px) * .34));font-weight:900;box-shadow:0 8px 22px rgba(0,0,0,.24);transform:translate(-50%,-50%)}.marker.active{outline:3px solid rgba(17,106,99,.32);scale:1.1}.popover{position:absolute;z-index:5;width:min(320px,calc(100% - 24px));padding:14px 44px 14px 14px;border:1px solid var(--line);border-radius:8px;background:#fff;box-shadow:var(--shadow)}.popover:after{position:absolute;left:var(--arrow-left,50%);width:14px;height:14px;background:#fff;content:"";transform:translateX(-50%) rotate(45deg)}.popover.above:after{bottom:-8px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.popover.below:after{top:-8px;border-top:1px solid var(--line);border-left:1px solid var(--line)}.close{position:absolute;top:8px;right:8px;display:grid;width:28px;height:28px;place-items:center;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--muted);cursor:pointer;font:inherit;font-size:13px;font-weight:900;line-height:1}.close:hover{background:#f8faf9;color:var(--ink)}.kicker{margin-bottom:7px;color:var(--primary);font-size:11px;font-weight:900;letter-spacing:.04em;text-transform:uppercase}.popover h2{margin:0 0 7px;font-size:16px}.popover p{margin:0;color:var(--muted);font-size:13px;line-height:1.5;white-space:pre-wrap}.popover a{display:inline-flex;margin-top:10px;color:#0d4f4a;font-weight:800}@media(max-width:640px){.bar{align-items:flex-start;flex-direction:column}.nav{width:100%;justify-content:space-between}.stage{min-height:calc(100vh - 135px);padding:12px}}
 </style>
 </head>
 <body>
@@ -666,13 +836,20 @@ function buildStandaloneHtml(guide) {
       <p>Interactive image guide</p>
     </div>
     <div class="nav">
-      <button id="prev" type="button" title="Previous hotspot" aria-label="Previous hotspot">&lt;</button>
-      <span id="counter" class="counter">0 / 0</span>
-      <button id="next" type="button" title="Next hotspot" aria-label="Next hotspot">&gt;</button>
+      <div class="nav-group" aria-label="Zoom controls">
+        <button id="zoomOut" type="button" title="Zoom out" aria-label="Zoom out">-</button>
+        <button id="resetView" class="zoom-value" type="button" title="Reset view">100%</button>
+        <button id="zoomIn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+      </div>
+      <div class="nav-group" aria-label="Hotspot navigation">
+        <button id="prev" type="button" title="Previous hotspot" aria-label="Previous hotspot">&lt;</button>
+        <span id="counter" class="counter">0 / 0</span>
+        <button id="next" type="button" title="Next hotspot" aria-label="Next hotspot">&gt;</button>
+      </div>
     </div>
   </header>
-  <main class="stage">
-    <div class="image-wrap">
+  <main id="stage" class="stage">
+    <div id="wrap" class="image-wrap">
       <img id="image" alt="Guide image">
       <div id="layer" class="layer"></div>
     </div>
@@ -685,20 +862,108 @@ const layer=document.querySelector("#layer");
 const counter=document.querySelector("#counter");
 const prev=document.querySelector("#prev");
 const next=document.querySelector("#next");
+const stage=document.querySelector("#stage");
+const wrap=document.querySelector("#wrap");
+const zoomOut=document.querySelector("#zoomOut");
+const zoomIn=document.querySelector("#zoomIn");
+const resetViewButton=document.querySelector("#resetView");
 const hotspots=[...(guide.hotspots||[])].sort((a,b)=>(a.step||0)-(b.step||0));
 let selected=-1;
+const viewport={scale:1,x:0,y:0};
+const pan={active:false,pointerId:null,startX:0,startY:0,originX:0,originY:0,moved:false};
 image.src=guide.imageDataUrl;
 function clamp(value,min,max){return Math.min(max,Math.max(min,value))}
+function applyViewportTransform(){
+  wrap.style.transform="translate("+viewport.x+"px,"+viewport.y+"px) scale("+viewport.scale+")";
+  resetViewButton.textContent=Math.round(viewport.scale*100)+"%";
+}
+function resetView(){
+  viewport.scale=1;
+  viewport.x=0;
+  viewport.y=0;
+  applyViewportTransform();
+  render();
+}
+function zoomAtPoint(clientX,clientY,nextScale){
+  const oldScale=viewport.scale;
+  const scale=clamp(nextScale,.35,5);
+  if(scale===oldScale)return;
+  const rect=stage.getBoundingClientRect();
+  const pointX=clientX-rect.left;
+  const pointY=clientY-rect.top;
+  viewport.x=pointX-((pointX-viewport.x)/oldScale)*scale;
+  viewport.y=pointY-((pointY-viewport.y)/oldScale)*scale;
+  viewport.scale=scale;
+  applyViewportTransform();
+  render();
+}
+function zoomFromCenter(multiplier){
+  const rect=stage.getBoundingClientRect();
+  zoomAtPoint(rect.left+rect.width/2,rect.top+rect.height/2,viewport.scale*multiplier);
+}
 function resizeImage(){
   if(!image.naturalWidth||!image.naturalHeight)return;
-  const stage=document.querySelector(".stage");
   const rect=stage.getBoundingClientRect();
   const maxWidth=Math.max(260,rect.width-40);
   const maxHeight=Math.max(260,rect.height-40);
   const scale=Math.min(maxWidth/image.naturalWidth,maxHeight/image.naturalHeight);
-  const wrap=document.querySelector(".image-wrap");
   wrap.style.width=Math.round(image.naturalWidth*scale)+"px";
   wrap.style.height=Math.round(image.naturalHeight*scale)+"px";
+  applyViewportTransform();
+}
+function positionPopover(popover,hotspot){
+  const layerWidth=layer.offsetWidth;
+  const layerHeight=layer.offsetHeight;
+  const popoverWidth=popover.offsetWidth;
+  const popoverHeight=popover.offsetHeight;
+  if(!layerWidth||!layerHeight||!popoverWidth||!popoverHeight)return;
+  const margin=12;
+  const gap=16;
+  const markerRadius=(Number(hotspot.markerSize)||34)/2;
+  const targetX=(hotspot.x/100)*layerWidth;
+  const targetY=(hotspot.y/100)*layerHeight;
+  const canFitAbove=targetY-markerRadius-gap-popoverHeight>=margin;
+  const placeBelow=!canFitAbove;
+  const maxLeft=Math.max(margin,layerWidth-popoverWidth-margin);
+  const maxTop=Math.max(margin,layerHeight-popoverHeight-margin);
+  const left=clamp(targetX-popoverWidth/2,margin,maxLeft);
+  const preferredTop=placeBelow?targetY+markerRadius+gap:targetY-markerRadius-gap-popoverHeight;
+  const top=clamp(preferredTop,margin,maxTop);
+  const arrowLeft=clamp(targetX-left,18,popoverWidth-18);
+  popover.classList.toggle("below",placeBelow);
+  popover.classList.toggle("above",!placeBelow);
+  popover.style.left=Math.round(left)+"px";
+  popover.style.top=Math.round(top)+"px";
+  popover.style.setProperty("--arrow-left",Math.round(arrowLeft)+"px");
+}
+function startPan(event){
+  if(event.target.closest(".marker,.popover"))return;
+  event.preventDefault();
+  pan.active=true;
+  pan.pointerId=event.pointerId;
+  pan.startX=event.clientX;
+  pan.startY=event.clientY;
+  pan.originX=viewport.x;
+  pan.originY=viewport.y;
+  pan.moved=false;
+  stage.classList.add("is-panning");
+  stage.setPointerCapture(event.pointerId);
+}
+function movePan(event){
+  if(!pan.active||event.pointerId!==pan.pointerId)return;
+  const dx=event.clientX-pan.startX;
+  const dy=event.clientY-pan.startY;
+  if(Math.abs(dx)>2||Math.abs(dy)>2)pan.moved=true;
+  viewport.x=pan.originX+dx;
+  viewport.y=pan.originY+dy;
+  applyViewportTransform();
+}
+function endPan(event){
+  if(!pan.active||event.pointerId!==pan.pointerId)return;
+  pan.active=false;
+  pan.pointerId=null;
+  stage.classList.remove("is-panning");
+  if(stage.hasPointerCapture(event.pointerId))stage.releasePointerCapture(event.pointerId);
 }
 function render(){
   resizeImage();
@@ -720,12 +985,14 @@ function render(){
   if(hotspots[selected]){
     const hotspot=hotspots[selected];
     const popover=document.createElement("div");
-    popover.className="popover";
-    popover.style.left=clamp(hotspot.x,18,82)+"%";
-    popover.style.top=clamp(hotspot.y,18,94)+"%";
+    popover.className="popover above";
     const link=hotspot.type==="link"&&hotspot.url?'<a href="'+escapeAttribute(hotspot.url)+'" target="_blank" rel="noreferrer">Open link</a>':"";
-    popover.innerHTML='<div class="kicker">'+escapeHtml(hotspot.type||"info")+' / step '+escapeHtml(String(hotspot.step||selected+1))+'</div><h2>'+escapeHtml(hotspot.title||"Untitled hotspot")+'</h2><p>'+escapeHtml(hotspot.description||"No description yet.")+'</p>'+link;
+    popover.innerHTML='<button class="close" type="button" aria-label="Close hotspot info" title="Close">x</button><div class="kicker">'+escapeHtml(hotspot.type||"info")+' / step '+escapeHtml(String(hotspot.step||selected+1))+'</div><h2>'+escapeHtml(hotspot.title||"Untitled hotspot")+'</h2><p>'+escapeHtml(hotspot.description||"No description yet.")+'</p>'+link;
+    popover.querySelector(".close").addEventListener("pointerdown",(event)=>event.stopPropagation());
+    popover.querySelector(".close").addEventListener("click",(event)=>{event.stopPropagation();selected=-1;render()});
     layer.append(popover);
+    positionPopover(popover,hotspot);
+    requestAnimationFrame(()=>positionPopover(popover,hotspot));
   }
   counter.textContent=hotspots.length&&selected!==-1?(selected+1)+" / "+hotspots.length:"0 / "+hotspots.length;
   prev.disabled=hotspots.length===0;
@@ -736,7 +1003,15 @@ function escapeHtml(value){return String(value).replace(/[&<>"']/g,(char)=>({"&"
 function escapeAttribute(value){return escapeHtml(value).replace(/"/g,"&quot;")}
 prev.addEventListener("click",()=>move(-1));
 next.addEventListener("click",()=>move(1));
-window.addEventListener("keydown",(event)=>{if(event.key==="ArrowLeft")move(-1);if(event.key==="ArrowRight")move(1)});
+zoomOut.addEventListener("click",()=>zoomFromCenter(.82));
+zoomIn.addEventListener("click",()=>zoomFromCenter(1.22));
+resetViewButton.addEventListener("click",resetView);
+stage.addEventListener("wheel",(event)=>{event.preventDefault();zoomAtPoint(event.clientX,event.clientY,viewport.scale*Math.exp(-event.deltaY*.001))},{passive:false});
+stage.addEventListener("pointerdown",startPan);
+stage.addEventListener("pointermove",movePan);
+stage.addEventListener("pointerup",endPan);
+stage.addEventListener("pointercancel",endPan);
+window.addEventListener("keydown",(event)=>{if(event.key==="Escape"&&selected!==-1){selected=-1;render();return}if(event.key==="ArrowLeft")move(-1);if(event.key==="ArrowRight")move(1)});
 image.addEventListener("load",()=>{resizeImage();render()});
 window.addEventListener("resize",()=>{resizeImage();render()});
 render();
@@ -772,11 +1047,24 @@ els.exportHtmlButton.addEventListener("click", exportHtml);
 els.hotspotForm.addEventListener("submit", (event) => event.preventDefault());
 els.editModeButton.addEventListener("click", () => setMode("edit"));
 els.previewModeButton.addEventListener("click", () => setMode("preview"));
+els.zoomOutButton.addEventListener("click", () => zoomFromCenter(0.82));
+els.zoomInButton.addEventListener("click", () => zoomFromCenter(1.22));
+els.resetViewButton.addEventListener("click", resetView);
 els.prevButton.addEventListener("click", () => navigateStep(-1));
 els.nextButton.addEventListener("click", () => navigateStep(1));
 els.clearButton.addEventListener("click", clearGuide);
 els.deleteButton.addEventListener("click", deleteSelected);
 els.imageWrap.addEventListener("click", addHotspotFromEvent);
+els.stage.addEventListener("wheel", (event) => {
+  if (!state.imageDataUrl) return;
+  event.preventDefault();
+  const multiplier = Math.exp(-event.deltaY * 0.001);
+  zoomAtPoint(event.clientX, event.clientY, viewport.scale * multiplier);
+}, { passive: false });
+els.stage.addEventListener("pointerdown", startCanvasPan);
+els.stage.addEventListener("pointermove", moveCanvasPan);
+els.stage.addEventListener("pointerup", endCanvasPan);
+els.stage.addEventListener("pointercancel", endCanvasPan);
 
 els.titleInput.addEventListener("input", () => updateSelected({ title: els.titleInput.value }));
 els.descriptionInput.addEventListener("input", () => updateSelected({ description: els.descriptionInput.value }));
@@ -796,10 +1084,26 @@ document.querySelectorAll(".color-swatch").forEach((button) => {
 });
 
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && state.mode === "preview" && state.selectedId) {
+    event.preventDefault();
+    closePreviewPopover();
+    return;
+  }
   if (event.target.matches("input, textarea, select")) return;
+  if (event.code === "Space") {
+    event.preventDefault();
+    isSpacePressed = true;
+    applyViewportTransform();
+    return;
+  }
   if (event.key === "ArrowLeft") navigateStep(-1);
   if (event.key === "ArrowRight") navigateStep(1);
   if (event.key === "Delete" || event.key === "Backspace") deleteSelected();
+});
+window.addEventListener("keyup", (event) => {
+  if (event.code !== "Space") return;
+  isSpacePressed = false;
+  applyViewportTransform();
 });
 window.addEventListener("resize", resizeImageToStage);
 
